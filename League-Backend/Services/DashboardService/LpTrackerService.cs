@@ -13,6 +13,16 @@ namespace League_Backend.Services.DashboardService
             TimeSpan interval = TimeSpan.FromMinutes(config.GetValue("Riot:LpPollMinutes", 5.0));
             using PeriodicTimer timer = new(interval);
 
+            try
+            {
+                using IServiceScope scope = scopeFactory.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<IDashboardService>().RefreshPuuidsAsync(stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "PUUID refresh failed");
+            }
+
             do
             {
                 try

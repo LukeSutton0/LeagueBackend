@@ -1,6 +1,7 @@
 using League_Backend.Contexts;
 using League_Backend.Helpers;
 using League_Backend.Services.DashboardService;
+using League_Backend.Services.DiscordBot;
 using League_Backend.Services.MatchService;
 using League_Backend.Services.UserService;
 using Microsoft.EntityFrameworkCore;
@@ -25,7 +26,9 @@ builder.Services.AddDbContext<MainContext>(options => options.UseNpgsql(builder.
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IMatchService, MatchService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
+builder.Services.AddSingleton<RankedGameNotifier>();
 builder.Services.AddHostedService<LpTrackerService>();
+builder.Services.AddHostedService<DiscordBotService>();
 
 string? apiKey = builder.Configuration["APIKeys:RiotApi"];
 

@@ -2,6 +2,7 @@ using League_Backend.Contexts;
 using League_Backend.Helpers;
 using League_Backend.Models;
 using League_Backend.Models.Dashboard;
+using League_Backend.Services.DiscordBot;
 using League_Backend.Services.UserService;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -17,17 +18,22 @@ namespace League_Backend.Services.DashboardService
         // Finished matches never change, so cache them; one entry serves every tracked player in that game.
         private static readonly MemoryCacheEntryOptions MatchCacheOptions = new() { SlidingExpiration = TimeSpan.FromHours(12) };
 
+        // The poller and the summary endpoint both record snapshots; serialise so a game is only recorded (and announced) once.
+        private static readonly SemaphoreSlim SnapshotLock = new(1, 1);
+
         private readonly MainContext _context;
         private readonly IUserService _userService;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly IMemoryCache _cache;
         private readonly ILogger<DashboardService> _logger;
+        private readonly RankedGameNotifier _notifier;
         private readonly string _platformHost;
         private readonly string _regionalHost;
 
         public DashboardService(MainContext context, IUserService userService, IHttpClientFactory httpClientFactory,
-            IMemoryCache cache, IConfiguration config, ILogger<DashboardService> logger)
+            IMemoryCache cache, IConfiguration config, ILogger<DashboardService> logger, RankedGameNotifier notifier)
         {
+            _notifier = notifier;
             _context = context;
             _userService = userService;
             _httpClientFactory = httpClientFactory;
@@ -123,7 +129,7 @@ namespace League_Backend.Services.DashboardService
 
             if (rankedTask.Result.Data != null)
             {
-                await RecordSnapshotsAsync(user.Id, rankedTask.Result.Data);
+                await RecordSnapshotsAsync(user, rankedTask.Result.Data);
             }
 
             MatchSummary?[] matches = await Task.WhenAll((matchIds.Data ?? []).Select(m => GetMatchForPlayerAsync(m, user.UserPuuid)));
@@ -189,6 +195,39 @@ namespace League_Backend.Services.DashboardService
             RankHelper.ToAbsoluteLp(s.Tier, s.Rank, s.LeaguePoints),
             s.Tier, s.Rank, s.LeaguePoints, s.Wins, s.Losses);
 
+        public async Task RefreshPuuidsAsync(CancellationToken cancellationToken)
+        {
+            List<User> users = await _context.Users.Where(u => !u.IsDeleted && u.Name != null).ToListAsync(cancellationToken);
+            int updated = 0;
+
+            foreach (User user in users)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int hash = user.Name!.LastIndexOf('#');
+                if (hash <= 0) continue;
+
+                ServiceResult<string> result = await _userService.GetPuuidAsync(user.Name[..hash], user.Name[(hash + 1)..]);
+                if (result.Data == null)
+                {
+                    // e.g. the player changed their Riot ID; they'll need to be re-added.
+                    _logger.LogWarning("Couldn't refresh PUUID for {Name}: {Errors}", user.Name, string.Join("; ", result.Errors));
+                    continue;
+                }
+                if (result.Data != user.UserPuuid)
+                {
+                    user.UserPuuid = result.Data;
+                    user.LastModifiedDateUtc = DateTime.UtcNow;
+                    updated++;
+                }
+            }
+
+            if (updated > 0)
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+                _logger.LogInformation("Refreshed PUUIDs for {Count} tracked player(s) to match the current Riot API key", updated);
+            }
+        }
+
         public async Task SnapshotAllPlayersAsync(CancellationToken cancellationToken)
         {
             List<User> users = await _context.Users.AsNoTracking()
@@ -202,50 +241,82 @@ namespace League_Backend.Services.DashboardService
                     $"{_platformHost}/lol/league/v4/entries/by-puuid/{Uri.EscapeDataString(user.UserPuuid!)}");
                 if (ranked.Data != null)
                 {
-                    await RecordSnapshotsAsync(user.Id, ranked.Data);
+                    await RecordSnapshotsAsync(user, ranked.Data);
                 }
             }
         }
 
-        /// <summary>Stores the player's ranked standing for each queue, but only when it differs from the last stored one.</summary>
-        private async Task RecordSnapshotsAsync(Guid userId, List<UserProfileStatResponse> entries)
+        /// <summary>
+        /// Stores the player's ranked standing for each queue, but only when it differs from the last stored one.
+        /// When games were played since the last snapshot, a <see cref="RankedGameEvent"/> is published.
+        /// </summary>
+        private async Task RecordSnapshotsAsync(User user, List<UserProfileStatResponse> entries)
         {
             DateTime now = DateTime.UtcNow;
-            bool added = false;
+            List<RankedGameEvent> events = [];
 
-            foreach (UserProfileStatResponse entry in entries)
+            await SnapshotLock.WaitAsync();
+            try
             {
-                if (entry.queueType is not ("RANKED_SOLO_5x5" or "RANKED_FLEX_SR")) continue;
-
-                LpSnapshot? last = await _context.LpSnapshots
-                    .Where(s => s.UserId == userId && s.QueueType == entry.queueType)
-                    .OrderByDescending(s => s.TakenAtUtc)
-                    .FirstOrDefaultAsync();
-
-                bool unchanged = last != null
-                    && last.Tier == entry.tier && last.Rank == entry.rank && last.LeaguePoints == entry.leaguePoints
-                    && last.Wins == entry.wins && last.Losses == entry.losses;
-                if (unchanged) continue;
-
-                _context.LpSnapshots.Add(new LpSnapshot
+                foreach (UserProfileStatResponse entry in entries)
                 {
-                    Id = Guid.NewGuid(),
-                    UserId = userId,
-                    QueueType = entry.queueType,
-                    Tier = entry.tier,
-                    Rank = entry.rank,
-                    LeaguePoints = entry.leaguePoints,
-                    Wins = entry.wins,
-                    Losses = entry.losses,
-                    TakenAtUtc = now
-                });
-                added = true;
+                    if (entry.queueType is not ("RANKED_SOLO_5x5" or "RANKED_FLEX_SR")) continue;
+
+                    LpSnapshot? last = await _context.LpSnapshots
+                        .Where(s => s.UserId == user.Id && s.QueueType == entry.queueType)
+                        .OrderByDescending(s => s.TakenAtUtc)
+                        .FirstOrDefaultAsync();
+
+                    bool unchanged = last != null
+                        && last.Tier == entry.tier && last.Rank == entry.rank && last.LeaguePoints == entry.leaguePoints
+                        && last.Wins == entry.wins && last.Losses == entry.losses;
+                    if (unchanged) continue;
+
+                    LpSnapshot snapshot = new()
+                    {
+                        Id = Guid.NewGuid(),
+                        UserId = user.Id,
+                        QueueType = entry.queueType,
+                        Tier = entry.tier,
+                        Rank = entry.rank,
+                        LeaguePoints = entry.leaguePoints,
+                        Wins = entry.wins,
+                        Losses = entry.losses,
+                        TakenAtUtc = now
+                    };
+                    _context.LpSnapshots.Add(snapshot);
+
+                    if (last != null && snapshot.GamesPlayed > last.GamesPlayed)
+                    {
+                        events.Add(new RankedGameEvent(user.Id, user.Name ?? "", user.UserPuuid ?? "", last, snapshot));
+                    }
+                }
+
+                if (_context.ChangeTracker.HasChanges())
+                {
+                    await _context.SaveChangesAsync();
+                }
+            }
+            finally
+            {
+                SnapshotLock.Release();
             }
 
-            if (added)
+            foreach (RankedGameEvent gameEvent in events)
             {
-                await _context.SaveChangesAsync();
+                _notifier.Publish(gameEvent);
             }
+        }
+
+        public async Task<MatchSummary?> GetLatestMatchAsync(string puuid, int queueId, DateTime endedAfterUtc)
+        {
+            ServiceResult<List<string>> ids = await GetRiotAsync<List<string>>(
+                $"{_regionalHost}/lol/match/v5/matches/by-puuid/{Uri.EscapeDataString(puuid)}/ids?queue={queueId}&start=0&count=1");
+            string? matchId = ids.Data?.FirstOrDefault();
+            if (matchId == null) return null;
+
+            MatchSummary? match = await GetMatchForPlayerAsync(matchId, puuid);
+            return match != null && match.GameEndTimestamp > ToUnixMs(endedAfterUtc) ? match : null;
         }
 
         /// <summary>
