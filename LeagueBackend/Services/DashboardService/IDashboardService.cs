@@ -9,6 +9,9 @@ namespace LeagueBackend.Services.DashboardService
         Task<ServiceResult<TrackedPlayer>> TrackPlayerAsync(string gameName, string tagLine);
         Task<ServiceResult<bool>> UntrackPlayerAsync(Guid id);
         Task<ServiceResult<PlayerSummary>> GetPlayerSummaryAsync(Guid id, int matchCount);
+        Task<ServiceResult<MatchDetail>> GetMatchDetailAsync(string matchId);
+        /// <summary>Per-minute gold/XP/CS/damage, build order and skill order for every player (cached).</summary>
+        Task<ServiceResult<MatchTimeline>> GetMatchTimelineAsync(string matchId);
         Task<ServiceResult<List<LpHistory>>> GetLpHistoryAsync(string queueType, int days);
         /// <summary>The player's most recent match in a queue, if it ended after the given time.</summary>
         Task<MatchSummary?> GetLatestMatchAsync(string puuid, int queueId, DateTime endedAfterUtc);

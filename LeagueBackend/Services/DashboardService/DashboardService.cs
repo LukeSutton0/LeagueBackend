@@ -366,59 +366,107 @@ namespace LeagueBackend.Services.DashboardService
 
         private async Task<MatchSummary?> GetMatchForPlayerAsync(string matchId, string puuid)
         {
-            if (!_cache.TryGetValue(matchId, out Dictionary<string, MatchSummary>? participants) || participants == null)
-            {
-                HttpClient httpClient = _httpClientFactory.CreateClient("RiotApiClient");
-                using HttpResponseMessage response = await httpClient.GetAsync($"{_regionalHost}/lol/match/v5/matches/{Uri.EscapeDataString(matchId)}");
-                if (!response.IsSuccessStatusCode)
-                {
-                    _logger.LogWarning("Failed to load match {MatchId}: {Status}", matchId, response.StatusCode);
-                    return null;
-                }
-
-                try
-                {
-                    using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                    participants = ParseMatch(matchId, doc.RootElement.GetProperty("info"));
-                }
-                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
-                {
-                    _logger.LogError(ex, "Failed to parse match {MatchId}", matchId);
-                    return null;
-                }
-                _cache.Set(matchId, participants, MatchCacheOptions);
-            }
-
-            return participants.GetValueOrDefault(puuid);
+            CachedMatch? match = await GetCachedMatchAsync(matchId);
+            return match?.Summaries.GetValueOrDefault(puuid);
         }
 
-        private static Dictionary<string, MatchSummary> ParseMatch(string matchId, JsonElement info)
-        {
-            int queueId = info.GetProperty("queueId").GetInt32();
-            int duration = (int)info.GetProperty("gameDuration").GetInt64();
-            long endTimestamp = info.TryGetProperty("gameEndTimestamp", out JsonElement end)
-                ? end.GetInt64()
-                : info.GetProperty("gameStartTimestamp").GetInt64() + duration * 1000L;
+        /// <summary>Full details plus per-player summaries; finished matches never change, so both are cached.</summary>
+        private sealed record CachedMatch(MatchDetail Detail, Dictionary<string, MatchSummary> Summaries);
 
-            Dictionary<string, MatchSummary> result = [];
-            foreach (JsonElement p in info.GetProperty("participants").EnumerateArray())
+        private async Task<CachedMatch?> GetCachedMatchAsync(string matchId)
+        {
+            if (_cache.TryGetValue(matchId, out CachedMatch? cached) && cached != null) return cached;
+
+            HttpClient httpClient = _httpClientFactory.CreateClient("RiotApiClient");
+            using HttpResponseMessage response = await httpClient.GetAsync($"{_regionalHost}/lol/match/v5/matches/{Uri.EscapeDataString(matchId)}");
+            if (!response.IsSuccessStatusCode)
             {
-                string participantPuuid = p.GetProperty("puuid").GetString() ?? "";
-                result[participantPuuid] = new MatchSummary(
-                    matchId,
-                    queueId,
-                    endTimestamp,
-                    duration,
-                    p.GetProperty("win").GetBoolean(),
-                    p.TryGetProperty("gameEndedInEarlySurrender", out JsonElement remake) && remake.GetBoolean(),
-                    p.GetProperty("championName").GetString() ?? "",
-                    p.TryGetProperty("teamPosition", out JsonElement pos) ? pos.GetString() ?? "" : "",
-                    p.GetProperty("kills").GetInt32(),
-                    p.GetProperty("deaths").GetInt32(),
-                    p.GetProperty("assists").GetInt32(),
-                    p.GetProperty("totalMinionsKilled").GetInt32() + p.GetProperty("neutralMinionsKilled").GetInt32());
+                _logger.LogWarning("Failed to load match {MatchId}: {Status}", matchId, response.StatusCode);
+                return null;
             }
-            return result;
+
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                MatchDetail detail = MatchParser.ParseDetail(matchId, doc.RootElement.GetProperty("info"));
+                cached = new CachedMatch(detail, MatchParser.Summaries(detail));
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                _logger.LogError(ex, "Failed to parse match {MatchId}", matchId);
+                return null;
+            }
+            _cache.Set(matchId, cached, MatchCacheOptions);
+            return cached;
+        }
+
+        private static bool IsValidMatchId(string matchId) =>
+            System.Text.RegularExpressions.Regex.IsMatch(matchId, @"^[A-Z0-9]{2,6}_\d{1,15}$");
+
+        public async Task<ServiceResult<MatchTimeline>> GetMatchTimelineAsync(string matchId)
+        {
+            if (!IsValidMatchId(matchId))
+            {
+                return ServiceResult<MatchTimeline>.BadRequest("Invalid match id");
+            }
+
+            string cacheKey = $"timeline:{matchId}";
+            if (_cache.TryGetValue(cacheKey, out MatchTimeline? cached) && cached != null)
+            {
+                return ServiceResult<MatchTimeline>.Success(cached);
+            }
+
+            HttpClient httpClient = _httpClientFactory.CreateClient("RiotApiClient");
+            using HttpResponseMessage response = await httpClient.GetAsync(
+                $"{_regionalHost}/lol/match/v5/matches/{Uri.EscapeDataString(matchId)}/timeline");
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Failed to load timeline {MatchId}: {Status}", matchId, response.StatusCode);
+                return ServiceResult<MatchTimeline>.Failure($"Riot API returned {(int)response.StatusCode} for the match timeline",
+                    response.StatusCode == HttpStatusCode.NotFound ? HttpStatusCode.NotFound : HttpStatusCode.BadGateway);
+            }
+
+            MatchTimeline timeline;
+            try
+            {
+                await using Stream stream = await response.Content.ReadAsStreamAsync();
+                using JsonDocument doc = await JsonDocument.ParseAsync(stream);
+                timeline = TimelineParser.Parse(matchId, doc.RootElement.GetProperty("info"));
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                _logger.LogError(ex, "Failed to parse timeline {MatchId}", matchId);
+                return ServiceResult<MatchTimeline>.ServerError("Could not read the match timeline");
+            }
+
+            _cache.Set(cacheKey, timeline, MatchCacheOptions);
+            return ServiceResult<MatchTimeline>.Success(timeline);
+        }
+
+        public async Task<ServiceResult<MatchDetail>> GetMatchDetailAsync(string matchId)
+        {
+            if (!IsValidMatchId(matchId))
+            {
+                return ServiceResult<MatchDetail>.BadRequest("Invalid match id");
+            }
+
+            CachedMatch? match = await GetCachedMatchAsync(matchId);
+            if (match == null)
+            {
+                return ServiceResult<MatchDetail>.NotFound("Match not found or Riot API unavailable");
+            }
+
+            // Flag tracked friends so the page can highlight them.
+            Dictionary<string, Guid> tracked = await _context.Users.AsNoTracking()
+                .Where(u => !u.IsDeleted && u.UserPuuid != null)
+                .ToDictionaryAsync(u => u.UserPuuid!, u => u.Id);
+            MatchDetail detail = match.Detail with
+            {
+                Participants = match.Detail.Participants
+                    .Select(p => tracked.TryGetValue(p.Puuid, out Guid id) ? p with { TrackedPlayerId = id } : p)
+                    .ToList()
+            };
+            return ServiceResult<MatchDetail>.Success(detail);
         }
 
         private async Task<ServiceResult<T>> GetRiotAsync<T>(string url)

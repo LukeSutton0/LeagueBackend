@@ -40,6 +40,18 @@ namespace LeagueBackend.Controllers
             return ToActionResult(await _dashboardService.GetPlayerSummaryAsync(id, count));
         }
 
+        [HttpGet("Matches/{matchId}")]
+        public async Task<IActionResult> GetMatch(string matchId)
+        {
+            return ToActionResult(await _dashboardService.GetMatchDetailAsync(matchId));
+        }
+
+        [HttpGet("Matches/{matchId}/Timeline")]
+        public async Task<IActionResult> GetMatchTimeline(string matchId)
+        {
+            return ToActionResult(await _dashboardService.GetMatchTimelineAsync(matchId));
+        }
+
         [HttpGet("LpHistory")]
         public async Task<IActionResult> GetLpHistory(string queueType = "RANKED_SOLO_5x5", int days = 30)
         {

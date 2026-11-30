@@ -8,7 +8,7 @@ ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It
 - **Player summaries**: ranked tier/LP for Solo/Duo and Flex, plus recent matches with win/loss, champion, KDA, CS and duration.
 - **LP per match**: Riot's API doesn't report LP per game, so the backend records each player's ranked standing every few minutes and assigns each LP change to the ranked match that ended in that window.
 - **LP history**: snapshots over time for the LP chart.
-- **Discord bot**: slash commands, an LP chart image and automatic posts when a tracked friend finishes a ranked game.
+- **Discord bot**: slash commands, an LP chart image, automatic posts when a tracked friend finishes a ranked game, and a random champion picker with optional role filter.
 - **API-friendly**: finished matches are cached in memory, and all Riot calls are throttled (20 per second / 100 per 2 minutes by default) with automatic retry on HTTP 429.
 
 ## Requirements
@@ -41,6 +41,10 @@ ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It
     "BotToken": "",
     "GuildId": "",
     "NotificationChannelId": ""
+  },
+  "Champions": {
+    "RefreshDays": 7,
+    "Positions": {}
   }
 }
 ```
@@ -55,6 +59,8 @@ ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It
 | `Discord:BotToken` | Turns the bot on. Leave empty to disable it. | Disabled |
 | `Discord:GuildId` | Server to register slash commands in (they appear instantly) | Global commands |
 | `Discord:NotificationChannelId` | Channel for ranked-game alerts. Leave empty to disable alerts. | Disabled |
+| `Champions:RefreshDays` | How often the `/randomchamp` champion list and roles are reloaded (1 to 30) | `7` |
+| `Champions:Positions` | Force a champion's roles, e.g. `{ "Locke": "MIDDLE" }`. Values: `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `SUPPORT`, comma-separated. | None |
 
 ## Running
 
@@ -95,6 +101,20 @@ The web dashboard proxies to `https://localhost:7012`, so use the `https` profil
 | `/player <player> [queue]` | Rank, recent form and last 5 matches for one friend |
 | `/lpgraph [queue] [range] [player]` | LP-over-time chart as an image, plus a text summary |
 | `/track <riot_id>` / `/untrack <player>` | Add or remove a tracked friend |
+| `/randomchamp norole` | A random champion of any role |
+| `/randomchamp role <role>` | A random champion for Top, Jungle, Mid, Bot or Support |
+
+`/randomchamp` replies with the champion's splash art, roles and class, plus a 🔀 **Reroll** button for another pick from the same pool. Only the person who ran the command can reroll it.
+
+### Champion roles
+
+Riot's Data Dragon lists every champion but only with classes (Mage, Tank…), not lanes. Lane roles come from [Meraki Analytics](https://cdn.merakianalytics.com/riot/lol/resources/latest/en-US/champions.json)' community dataset, and the list is reloaded every `Champions:RefreshDays`. Role sources, highest priority first:
+
+1. `Champions:Positions` in `appsettings.json`: always wins.
+2. The Meraki dataset.
+3. `FallbackPositions` in `Services/DiscordBot/ChampionCatalog.cs`: for champions too new to be in the dataset (currently Locke and Zaahen). It's only used while the dataset has no roles for that champion, and the log says when a fallback can be removed.
+
+Champions with no known role still appear in `/randomchamp norole`, but never for a role filter.
 
 ## How LP tracking works
 
@@ -117,14 +137,14 @@ LeagueBackend/
   Controllers/        Dashboard, Debug, User, Match endpoints
   Services/
     DashboardService/ Tracking, summaries, LP snapshots and history, LpTrackerService poller
-    DiscordBot/       Bot service, embeds, chart renderer (SkiaSharp), game-event channel
+    DiscordBot/       Bot service, embeds, chart renderer (SkiaSharp), champion catalog, game-event channel
     UserService/      Riot ID -> PUUID lookup
     MatchService/     Match ID and ranked-entry lookups
   Helpers/            Rate limiter, rank maths, tag-line helper
   Models/             EF entities (User, LpSnapshot) and API models
   Migrations/         EF Core migrations
 tests/
-  LeagueBackend.UnitTests/         Rank maths, Discord embeds, chart renderer
+  LeagueBackend.UnitTests/         Rank maths, Discord embeds, chart renderer, random champion embed
   LeagueBackend.IntegrationTests/  Live Riot API tests (need a valid key)
 ```
 
