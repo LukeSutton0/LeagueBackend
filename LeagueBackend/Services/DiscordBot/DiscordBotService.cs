@@ -15,6 +15,7 @@ namespace LeagueBackend.Services.DiscordBot
     public sealed class DiscordBotService(
         IServiceScopeFactory scopeFactory,
         RankedGameNotifier notifier,
+        ChampionCatalog champions,
         IHttpClientFactory httpClientFactory,
         IConfiguration config,
         ILogger<DiscordBotService> logger) : BackgroundService
@@ -43,10 +44,16 @@ namespace LeagueBackend.Services.DiscordBot
                 return Task.CompletedTask;
             };
             _client.AutocompleteExecuted += OnAutocomplete;
+            _client.ButtonExecuted += component =>
+            {
+                _ = Task.Run(() => HandleButtonAsync(component), stoppingToken);
+                return Task.CompletedTask;
+            };
 
             await _client.LoginAsync(TokenType.Bot, token);
             await _client.StartAsync();
             _ddragonVersion = await GetDdragonVersionAsync();
+            _ = Task.Run(() => RefreshChampionsAsync(stoppingToken), stoppingToken);
 
             try
             {
@@ -135,6 +142,19 @@ namespace LeagueBackend.Services.DiscordBot
                         .WithName("player").WithDescription("Only this friend (default: everyone)")
                         .WithType(ApplicationCommandOptionType.String).WithRequired(false).WithAutocomplete(true))
                     .Build(),
+                new SlashCommandBuilder().WithName("randomchamp").WithDescription("Pick a random champion to play")
+                    .AddOption(new SlashCommandOptionBuilder()
+                        .WithName("norole").WithDescription("Any champion, whatever their role")
+                        .WithType(ApplicationCommandOptionType.SubCommand))
+                    .AddOption(new SlashCommandOptionBuilder()
+                        .WithName("role").WithDescription("A champion for a specific role")
+                        .WithType(ApplicationCommandOptionType.SubCommand)
+                        .AddOption(new SlashCommandOptionBuilder()
+                            .WithName("role").WithDescription("Which role")
+                            .WithType(ApplicationCommandOptionType.String).WithRequired(true)
+                            .AddChoice("Top", "TOP").AddChoice("Jungle", "JUNGLE").AddChoice("Mid", "MIDDLE")
+                            .AddChoice("Bot", "BOTTOM").AddChoice("Support", "SUPPORT")))
+                    .Build(),
                 new SlashCommandBuilder().WithName("track").WithDescription("Start tracking a friend")
                     .AddOption("riot_id", ApplicationCommandOptionType.String, "Riot ID, e.g. Spookylukee#EUW", isRequired: true).Build(),
                 new SlashCommandBuilder().WithName("untrack").WithDescription("Stop tracking a friend")
@@ -157,6 +177,9 @@ namespace LeagueBackend.Services.DiscordBot
                         break;
                     case "player":
                         await PlayerAsync(command, dashboard);
+                        break;
+                    case "randomchamp":
+                        await RandomChampAsync(command);
                         break;
                     case "lpgraph":
                         await LpGraphAsync(command, dashboard);
@@ -267,6 +290,86 @@ namespace LeagueBackend.Services.DiscordBot
 
             using MemoryStream stream = new(png);
             await command.FollowupWithFileAsync(new FileAttachment(stream, "lp-chart.png"), embed: embed);
+        }
+
+        /// <summary>Loads the champion list now, then reloads it on a timer to pick up new champions and role changes.</summary>
+        private async Task RefreshChampionsAsync(CancellationToken stoppingToken)
+        {
+            bool first = true;
+            using PeriodicTimer timer = new(champions.RefreshInterval);
+            do
+            {
+                try
+                {
+                    await champions.GetAsync(forceRefresh: !first);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Couldn't load champion list");
+                }
+                first = false;
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+
+        private async Task RandomChampAsync(SocketSlashCommand command)
+        {
+            // Subcommands: "/randomchamp norole" or "/randomchamp role role:<Role>".
+            SocketSlashCommandDataOption? sub = command.Data.Options.FirstOrDefault();
+            string? role = sub?.Name == "role"
+                ? sub.Options.FirstOrDefault(o => o.Name == "role")?.Value?.ToString()
+                : null;
+            (Embed embed, MessageComponent buttons) = await RandomChampMessageAsync(role, command.User.Id);
+            await command.FollowupAsync(embed: embed, components: buttons);
+        }
+
+        private async Task HandleButtonAsync(SocketMessageComponent component)
+        {
+            // Button id: "randomchamp:{ROLE|ANY}:{ownerUserId}"
+            string[] parts = component.Data.CustomId.Split(':');
+            if (parts[0] != "randomchamp" || parts.Length < 2) return;
+            string role = parts[1];
+
+            // Only the person who ran /randomchamp may reroll. Buttons made before this check carry no owner,
+            // so fall back to the user who ran the original command.
+            ulong? owner = parts.Length >= 3 && ulong.TryParse(parts[2], out ulong id)
+                ? id
+                : component.Message.InteractionMetadata?.UserId;
+            if (owner != null && owner != component.User.Id)
+            {
+                await component.RespondAsync($"Only <@{owner}> can reroll this one. Use `/randomchamp` to get your own pick.",
+                    ephemeral: true, allowedMentions: AllowedMentions.None);
+                return;
+            }
+
+            try
+            {
+                // Acknowledge first: Discord only waits 3 seconds, and the champion list may need refreshing.
+                await component.DeferAsync();
+                (Embed embed, MessageComponent buttons) = await RandomChampMessageAsync(role == "ANY" ? null : role, component.User.Id);
+                await component.ModifyOriginalResponseAsync(m =>
+                {
+                    m.Embed = embed;
+                    m.Components = buttons;
+                });
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Reroll failed");
+                await component.FollowupAsync("Couldn't reroll right now. Try again in a minute.", ephemeral: true);
+            }
+        }
+
+        private async Task<(Embed, MessageComponent)> RandomChampMessageAsync(string? role, ulong ownerId)
+        {
+            (List<Champion> all, string version) = await champions.GetAsync();
+            List<Champion> pool = role == null ? all : all.Where(c => c.Positions.Contains(role)).ToList();
+            Champion pick = pool[Random.Shared.Next(pool.Count)];
+
+            Embed embed = DiscordEmbeds.RandomChampion(pick, role, pool.Count, version);
+            MessageComponent buttons = new ComponentBuilder()
+                .WithButton("Reroll", $"randomchamp:{role ?? "ANY"}:{ownerId}", ButtonStyle.Primary, new Emoji("🔀"))
+                .Build();
+            return (embed, buttons);
         }
 
         private static async Task TrackAsync(SocketSlashCommand command, IDashboardService dashboard)

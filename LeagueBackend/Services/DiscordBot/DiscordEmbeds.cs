@@ -173,6 +173,33 @@ namespace LeagueBackend.Services.DiscordBot
             return embed.Build();
         }
 
+        public static string PositionName(string position) => position switch
+        {
+            "TOP" => "Top",
+            "JUNGLE" => "Jungle",
+            "MIDDLE" => "Mid",
+            "BOTTOM" => "Bot",
+            "SUPPORT" => "Support",
+            _ => position
+        };
+
+        public static Embed RandomChampion(Champion champion, string? role, int poolSize, string ddragonVersion)
+        {
+            string roles = champion.Positions.Count > 0 ? string.Join(", ", champion.Positions.Select(PositionName)) : "Unknown";
+            string poolLabel = role == null ? "any role" : PositionName(role);
+
+            return new EmbedBuilder()
+                .WithTitle(champion.Name)
+                .WithDescription($"*{champion.Title}*")
+                .WithColor(NeutralColor)
+                .WithThumbnailUrl(ChampionIcon(ddragonVersion, champion.Id))
+                .WithImageUrl($"https://ddragon.leagueoflegends.com/cdn/img/champion/splash/{champion.Id}_0.jpg")
+                .AddField("Roles", roles, inline: true)
+                .AddField("Class", string.Join(", ", champion.Tags), inline: true)
+                .WithFooter($"Random pick for {poolLabel} · 1 of {poolSize} champions")
+                .Build();
+        }
+
         public static Embed RankedGame(RankedGameEvent e, MatchSummary? match, string? ddragonVersion)
         {
             int delta = RankHelper.ToAbsoluteLp(e.After.Tier, e.After.Rank, e.After.LeaguePoints)
