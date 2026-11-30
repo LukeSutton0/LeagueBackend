@@ -14,7 +14,11 @@ namespace LeagueBackend.Models.Dashboard
         int Kills,
         int Deaths,
         int Assists,
-        int CreepScore);
+        int CreepScore,
+        int TeamId = 0,              // 100/200 (or Arena sub-team): tells whether two friends were on the same side
+        int DamageToChampions = 0,
+        int Gold = 0,
+        int VisionScore = 0);
 
     public record PlayerSummary(
         TrackedPlayer Player,

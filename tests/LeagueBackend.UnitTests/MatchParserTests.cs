@@ -53,6 +53,7 @@ public class MatchParserTests
         MatchSummary summary = MatchParser.Summaries(d)["a"];
         Assert.True(summary.Win);
         Assert.Equal("Syndra", summary.ChampionName);
+        Assert.Equal((100, 25000, 12000, 22), (summary.TeamId, summary.DamageToChampions, summary.Gold, summary.VisionScore));
     }
 
     [Fact]

@@ -62,7 +62,8 @@ namespace LeagueBackend.Services.DashboardService
                 {
                     MatchParticipant p = g.First();
                     return new MatchSummary(detail.MatchId, detail.QueueId, detail.GameEndTimestamp, detail.GameDurationSeconds,
-                        p.Win, p.Remake, p.ChampionName, p.Position, p.Kills, p.Deaths, p.Assists, p.CreepScore);
+                        p.Win, p.Remake, p.ChampionName, p.Position, p.Kills, p.Deaths, p.Assists, p.CreepScore,
+                        p.TeamId, p.DamageToChampions, p.Gold, p.VisionScore);
                 });
 
         private static List<MatchTeam> BuildTeams(JsonElement info, List<MatchParticipant> participants)
