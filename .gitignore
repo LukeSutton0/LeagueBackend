@@ -482,7 +482,7 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
-/League-Backend/appsettings.json
-/League-Backend/appsettings.Development.json
-/League-Backend/appsettings.json
-/League-Backend/appsettings.Development.json
+/LeagueBackend/appsettings.json
+/LeagueBackend/appsettings.Development.json
+/LeagueBackend/appsettings.json
+/LeagueBackend/appsettings.Development.json

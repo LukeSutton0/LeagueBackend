@@ -1,6 +1,6 @@
-# League-Backend
+# LeagueBackend
 
-ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It talks to the Riot API, stores tracked players and ranked LP history in PostgreSQL, serves the [League-checker](../League-checker) web dashboard, and runs a Discord bot.
+ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It talks to the Riot API, stores tracked players and ranked LP history in PostgreSQL, serves the [LeagueFrontend](../LeagueFrontend) web dashboard, and runs a Discord bot.
 
 ## Features
 
@@ -20,7 +20,7 @@ ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It
 
 ## Configuration
 
-`League-Backend/appsettings.json` is gitignored and holds all secrets. Create it with:
+`LeagueBackend/appsettings.json` is gitignored and holds all secrets. Create it with:
 
 ```json
 {
@@ -59,12 +59,12 @@ ASP.NET Core (.NET 10) backend for tracking friends' League of Legends games. It
 ## Running
 
 ```bash
-cd League-Backend
+cd LeagueBackend
 dotnet ef database update            # first run, and after pulling new migrations
 dotnet run --launch-profile https    # https://localhost:7012 (Swagger at /swagger)
 ```
 
-Or open `League-Backend.sln` in Visual Studio and press F5.
+Or open `LeagueBackend.sln` in Visual Studio and press F5.
 
 The web dashboard proxies to `https://localhost:7012`, so use the `https` profile when running the two together.
 
@@ -113,7 +113,7 @@ Riot encrypts PUUIDs separately for each registered application, so PUUIDs saved
 ## Project layout
 
 ```
-League-Backend/
+LeagueBackend/
   Controllers/        Dashboard, Debug, User, Match endpoints
   Services/
     DashboardService/ Tracking, summaries, LP snapshots and history, LpTrackerService poller
@@ -124,13 +124,13 @@ League-Backend/
   Models/             EF entities (User, LpSnapshot) and API models
   Migrations/         EF Core migrations
 tests/
-  League-Backend.UnitTests/         Rank maths, Discord embeds, chart renderer
-  League-Backend.IntegrationTests/  Live Riot API tests (need a valid key)
+  LeagueBackend.UnitTests/         Rank maths, Discord embeds, chart renderer
+  LeagueBackend.IntegrationTests/  Live Riot API tests (need a valid key)
 ```
 
 ## Tests
 
 ```bash
-dotnet test tests/League-Backend.UnitTests
-dotnet test tests/League-Backend.IntegrationTests   # calls the real Riot API
+dotnet test tests/LeagueBackend.UnitTests
+dotnet test tests/LeagueBackend.IntegrationTests   # calls the real Riot API
 ```
