@@ -1,0 +1,27 @@
+# systemd unit for LeagueBackend on the Raspberry Pi.
+# Installed to /etc/systemd/system/leaguebackend.service (see deploy/README.md).
+[Unit]
+Description=LeagueBackend (ASP.NET Core API + Discord bot)
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=leagueapp
+Group=leagueapp
+WorkingDirectory=/var/www/league
+ExecStart=/var/www/league/LeagueBackend
+# Secrets (APIKeys__RiotApi, ConnectionStrings__MainDb, Discord__BotToken) live here, chmod 600.
+EnvironmentFile=/var/www/league/.env
+Environment=ASPNETCORE_ENVIRONMENT=Production
+# Only reachable locally; Cloudflare Tunnel forwards api.levelmountainsoftware.com to it.
+Environment=ASPNETCORE_URLS=http://localhost:5010
+Environment=DOTNET_gcServer=0
+Restart=always
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=30
+SyslogIdentifier=leaguebackend
+
+[Install]
+WantedBy=multi-user.target

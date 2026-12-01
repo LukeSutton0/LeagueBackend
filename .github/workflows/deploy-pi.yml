@@ -1,0 +1,82 @@
+name: Deploy LeagueBackend to Raspberry Pi
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+# Never run two deploys at once; queue the newer one.
+concurrency:
+  group: deploy-pi
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Add .NET tools to PATH
+        run: echo "/home/github-runner/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Run unit tests
+        run: dotnet test tests/LeagueBackend.UnitTests/LeagueBackend.UnitTests.csproj -c Release
+
+      # Self-contained so the service doesn't depend on where the runner's .NET SDK is installed.
+      - name: Build and publish .NET API
+        run: |
+          dotnet publish LeagueBackend/LeagueBackend.csproj \
+            -c Release \
+            -r linux-arm64 \
+            --self-contained \
+            -o ./publish
+
+      - name: Backup PostgreSQL database
+        run: |
+          mkdir -p "$HOME/db-backups"
+          chmod 700 "$HOME/db-backups"
+
+          BACKUP_FILE="$HOME/db-backups/leaguebackend-$(date +%Y%m%d-%H%M%S).dump"
+
+          sudo -n -u postgres pg_dump \
+            --format=custom \
+            --no-owner \
+            --no-privileges \
+            leaguebackend > "$BACKUP_FILE"
+
+          test -s "$BACKUP_FILE"
+
+          echo "Database backup created: $BACKUP_FILE"
+          ls -lh "$BACKUP_FILE"
+
+      - name: Apply database migrations
+        env:
+          ConnectionStrings__MainDb: ${{ secrets.LEAGUE_DB_CONNECTION }}
+        run: |
+          dotnet ef --version
+          dotnet ef database update \
+            --project LeagueBackend/LeagueBackend.csproj \
+            --startup-project LeagueBackend/LeagueBackend.csproj \
+            --configuration Release
+
+      - name: Stop API service
+        run: sudo systemctl stop leaguebackend.service
+
+      # .env holds the Pi's secrets and is never in the build, so keep it.
+      - name: Deploy application
+        run: |
+          rsync -a --delete \
+            --exclude '/.env' \
+            ./publish/ /var/www/league/
+
+      - name: Restart API
+        run: sudo systemctl restart leaguebackend.service
+
+      - name: Check API is running
+        run: |
+          sleep 5
+          sudo systemctl is-active leaguebackend.service
