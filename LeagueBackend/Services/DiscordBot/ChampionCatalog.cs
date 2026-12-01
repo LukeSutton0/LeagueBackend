@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace LeagueBackend.Services.DiscordBot
 {
-    public record Champion(string Id, string Name, string Title, List<string> Tags, List<string> Positions);
+    /// <param name="Key">Riot's numeric champion id, as used by the spectator and match APIs.</param>
+    public record Champion(string Id, string Name, string Title, List<string> Tags, List<string> Positions, int Key = 0);
 
     /// <summary>
     /// Every champion from Riot's Data Dragon, with lane positions from Meraki Analytics' community dataset
@@ -102,7 +103,8 @@ namespace LeagueBackend.Services.DiscordBot
                     v.GetProperty("name").GetString()!,
                     v.GetProperty("title").GetString() ?? "",
                     v.GetProperty("tags").EnumerateArray().Select(t => t.GetString()!).ToList(),
-                    positions.GetValueOrDefault(c.Name, [])));
+                    positions.GetValueOrDefault(c.Name, []),
+                    int.TryParse(v.GetProperty("key").GetString(), out int key) ? key : 0));
             }
 
             List<string> noRole = champions.Where(c => c.Positions.Count == 0).Select(c => c.Id).ToList();

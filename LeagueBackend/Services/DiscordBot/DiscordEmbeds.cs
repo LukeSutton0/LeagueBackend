@@ -200,6 +200,76 @@ namespace LeagueBackend.Services.DiscordBot
                 .Build();
         }
 
+        public static Embed HallOf(bool fame, List<RecordEntry> records, string filterKey, int matchCount)
+        {
+            string label = QueueFilters[filterKey].Label;
+            List<RecordEntry> list = records.Where(r => r.Fame == fame).ToList();
+
+            EmbedBuilder embed = new EmbedBuilder()
+                .WithTitle(fame ? $"🏆 Hall of fame · {label}" : $"💀 Hall of shame · {label}")
+                .WithColor(fame ? WinColor : LossColor)
+                .WithFooter($"Across each friend's last {matchCount} matches · remakes ignored");
+
+            if (list.Count == 0)
+            {
+                return embed.WithDescription("No games in this queue yet.").Build();
+            }
+            // One record per row with a blank line after each, so the list is easy to scan.
+            for (int i = 0; i < list.Count; i++)
+            {
+                RecordEntry r = list[i];
+                MatchSummary m = r.Match;
+                string when = $"<t:{m.GameEndTimestamp / 1000}:R>";
+                string context = r.Note == "ending" ? $"Ending on {m.ChampionName} · {when}" : $"{m.ChampionName} · {QueueName(m.QueueId)} · {when}";
+                string spacer = i < list.Count - 1 ? "\n​" : "";
+                embed.AddField($"{RecordEmoji.GetValueOrDefault(r.Id, "•")}  {r.Title}",
+                    $"{r.Player.Name.Split('#')[0]} · **{r.Value}**\n{context}{spacer}");
+            }
+            return embed.Build();
+        }
+
+        private static readonly Dictionary<string, string> RecordEmoji = new()
+        {
+            ["kills"] = "🔪", ["damage"] = "💥", ["kda"] = "🎯", ["cs"] = "🌾", ["win-streak"] = "🔥", ["lp-gain"] = "📈",
+            ["deaths"] = "⚰️", ["worst-kda"] = "🤡", ["loss-streak"] = "🧊", ["lp-loss"] = "📉",
+        };
+
+        public static Embed Live(List<LiveGame> games, Dictionary<Guid, string> trackedNames, string? ddragonVersion)
+        {
+            EmbedBuilder embed = new EmbedBuilder().WithColor(LossColor).WithTitle("🔴 In game now");
+            if (games.Count == 0)
+            {
+                return embed.WithColor(NeutralColor)
+                    .WithDescription("Nobody tracked is in a game right now.")
+                    .WithFooter("Checked every couple of minutes · Riot's live data runs about 3 minutes behind")
+                    .Build();
+            }
+
+            // Friends in the same game are shown together.
+            foreach (IGrouping<long, LiveGame> group in games.GroupBy(g => g.GameId))
+            {
+                LiveGame game = group.First();
+                string who = string.Join(" + ", group.Select(g =>
+                    $"{trackedNames.GetValueOrDefault(g.PlayerId, "?").Split('#')[0]} ({g.ChampionName})"));
+                string started = game.GameStartTime > 0 ? $"started <t:{game.GameStartTime / 1000}:R>" : "loading in";
+
+                System.Text.StringBuilder teams = new();
+                foreach (IGrouping<int, LiveParticipant> team in game.Participants.GroupBy(p => p.TeamId).OrderBy(t => t.Key))
+                {
+                    string side = team.Key == 100 ? "🔵" : team.Key == 200 ? "🔴" : "⚪";
+                    teams.AppendLine($"{side} " + string.Join(", ", team.Select(p =>
+                        p.TrackedPlayerId != null ? $"**{p.ChampionName}**" : p.ChampionName)));
+                }
+                embed.AddField(who, $"{QueueName(game.QueueId)} · {started}\n{teams}");
+            }
+
+            if (games.Count == 1 && ddragonVersion != null)
+            {
+                embed.WithThumbnailUrl(ChampionIcon(ddragonVersion, games[0].ChampionName));
+            }
+            return embed.WithFooter("Tracked friends in bold · Riot's live data runs about 3 minutes behind").Build();
+        }
+
         public static Embed RankedGame(RankedGameEvent e, MatchSummary? match, string? ddragonVersion)
         {
             int delta = RankHelper.ToAbsoluteLp(e.After.Tier, e.After.Rank, e.After.LeaguePoints)

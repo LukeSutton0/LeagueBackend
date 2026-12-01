@@ -20,6 +20,10 @@ namespace LeagueBackend.Services.DashboardService
         /// application, so ones stored under a different API key's app can't be used with the current key.
         /// </summary>
         Task RefreshPuuidsAsync(CancellationToken cancellationToken);
+        /// <summary>The latest live game per tracked player (from memory; no Riot call).</summary>
+        List<LiveGame> GetLiveGames();
+        /// <summary>Asks Riot's spectator API whether each tracked player is in a game.</summary>
+        Task RefreshLiveGamesAsync(CancellationToken cancellationToken);
         Task SnapshotAllPlayersAsync(CancellationToken cancellationToken);
     }
 }

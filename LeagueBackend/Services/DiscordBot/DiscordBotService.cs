@@ -142,6 +142,11 @@ namespace LeagueBackend.Services.DiscordBot
                         .WithName("player").WithDescription("Only this friend (default: everyone)")
                         .WithType(ApplicationCommandOptionType.String).WithRequired(false).WithAutocomplete(true))
                     .Build(),
+                new SlashCommandBuilder().WithName("fame").WithDescription("Hall of fame: best games and streaks among tracked friends")
+                    .AddOption(QueueOption()).Build(),
+                new SlashCommandBuilder().WithName("shame").WithDescription("Hall of shame: worst games and streaks among tracked friends")
+                    .AddOption(QueueOption()).Build(),
+                new SlashCommandBuilder().WithName("live").WithDescription("Which tracked friends are in a game right now").Build(),
                 new SlashCommandBuilder().WithName("randomchamp").WithDescription("Pick a random champion to play")
                     .AddOption(new SlashCommandOptionBuilder()
                         .WithName("norole").WithDescription("Any champion, whatever their role")
@@ -177,6 +182,13 @@ namespace LeagueBackend.Services.DiscordBot
                         break;
                     case "player":
                         await PlayerAsync(command, dashboard);
+                        break;
+                    case "fame":
+                    case "shame":
+                        await HallOfAsync(command, dashboard, command.Data.Name == "fame");
+                        break;
+                    case "live":
+                        await LiveAsync(command, dashboard);
                         break;
                     case "randomchamp":
                         await RandomChampAsync(command);
@@ -309,6 +321,26 @@ namespace LeagueBackend.Services.DiscordBot
                 }
                 first = false;
             } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+
+        private static async Task HallOfAsync(SocketSlashCommand command, IDashboardService dashboard, bool fame)
+        {
+            string queue = Option(command, "queue") ?? "all";
+            List<(TrackedPlayer, PlayerSummary)> players = [];
+            foreach (TrackedPlayer player in await dashboard.GetTrackedPlayersAsync())
+            {
+                ServiceResult<PlayerSummary> result = await dashboard.GetPlayerSummaryAsync(player.Id, LeaderboardMatchCount);
+                if (result.Data != null) players.Add((player, result.Data));
+            }
+            List<RecordEntry> records = Records.Compute(players, DiscordEmbeds.QueueFilters[queue].QueueIds);
+            await command.FollowupAsync(embed: DiscordEmbeds.HallOf(fame, records, queue, LeaderboardMatchCount));
+        }
+
+        private async Task LiveAsync(SocketSlashCommand command, IDashboardService dashboard)
+        {
+            Dictionary<Guid, string> names = (await dashboard.GetTrackedPlayersAsync()).ToDictionary(p => p.Id, p => p.Name);
+            List<LiveGame> games = dashboard.GetLiveGames().Where(g => names.ContainsKey(g.PlayerId)).ToList();
+            await command.FollowupAsync(embed: DiscordEmbeds.Live(games, names, _ddragonVersion));
         }
 
         private async Task RandomChampAsync(SocketSlashCommand command)

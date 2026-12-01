@@ -28,6 +28,8 @@ builder.Services.AddScoped<IMatchService, MatchService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
 builder.Services.AddSingleton<RankedGameNotifier>();
 builder.Services.AddSingleton<ChampionCatalog>();
+builder.Services.AddSingleton<LiveGameTracker>();
+builder.Services.AddHostedService<LiveGameService>();
 builder.Services.AddHostedService<LpTrackerService>();
 builder.Services.AddHostedService<DiscordBotService>();
 

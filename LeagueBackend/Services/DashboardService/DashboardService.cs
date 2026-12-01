@@ -27,12 +27,17 @@ namespace LeagueBackend.Services.DashboardService
         private readonly IMemoryCache _cache;
         private readonly ILogger<DashboardService> _logger;
         private readonly RankedGameNotifier _notifier;
+        private readonly LiveGameTracker _liveGames;
+        private readonly ChampionCatalog _champions;
         private readonly string _platformHost;
         private readonly string _regionalHost;
 
         public DashboardService(MainContext context, IUserService userService, IHttpClientFactory httpClientFactory,
-            IMemoryCache cache, IConfiguration config, ILogger<DashboardService> logger, RankedGameNotifier notifier)
+            IMemoryCache cache, IConfiguration config, ILogger<DashboardService> logger, RankedGameNotifier notifier,
+            LiveGameTracker liveGames, ChampionCatalog champions)
         {
+            _liveGames = liveGames;
+            _champions = champions;
             _notifier = notifier;
             _context = context;
             _userService = userService;
@@ -194,6 +199,58 @@ namespace LeagueBackend.Services.DashboardService
             timestamp,
             RankHelper.ToAbsoluteLp(s.Tier, s.Rank, s.LeaguePoints),
             s.Tier, s.Rank, s.LeaguePoints, s.Wins, s.Losses);
+
+        public List<LiveGame> GetLiveGames() => _liveGames.All;
+
+        public async Task RefreshLiveGamesAsync(CancellationToken cancellationToken)
+        {
+            List<User> users = await _context.Users.AsNoTracking()
+                .Where(u => !u.IsDeleted && u.UserPuuid != null)
+                .ToListAsync(cancellationToken);
+            _liveGames.Retain(users.Select(u => u.Id));
+            if (users.Count == 0) return;
+
+            Dictionary<string, Guid> tracked = users.ToDictionary(u => u.UserPuuid!, u => u.Id);
+            Dictionary<int, string> names = [];
+            try
+            {
+                names = (await _champions.GetAsync()).Champions.Where(c => c.Key > 0).ToDictionary(c => c.Key, c => c.Id);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Champion list unavailable; live games will show champion ids");
+            }
+
+            HttpClient httpClient = _httpClientFactory.CreateClient("RiotApiClient");
+            foreach (User user in users)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using HttpResponseMessage response = await httpClient.GetAsync(
+                    $"{_platformHost}/lol/spectator/v5/active-games/by-summoner/{Uri.EscapeDataString(user.UserPuuid!)}", cancellationToken);
+
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    _liveGames.Set(user.Id, null); // not in a game
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("Live game check for {Name} returned {Status}", user.Name, response.StatusCode);
+                    continue; // keep the last known state
+                }
+
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                    _liveGames.Set(user.Id, LiveGameParser.Parse(user.Id, user.UserPuuid!, doc.RootElement,
+                        id => names.GetValueOrDefault(id, $"Champion {id}"), tracked));
+                }
+                catch (JsonException ex)
+                {
+                    _logger.LogError(ex, "Couldn't read live game for {Name}", user.Name);
+                }
+            }
+        }
 
         public async Task RefreshPuuidsAsync(CancellationToken cancellationToken)
         {

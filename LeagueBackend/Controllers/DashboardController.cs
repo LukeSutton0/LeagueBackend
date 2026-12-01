@@ -52,6 +52,12 @@ namespace LeagueBackend.Controllers
             return ToActionResult(await _dashboardService.GetMatchTimelineAsync(matchId));
         }
 
+        [HttpGet("LiveGames")]
+        public IActionResult GetLiveGames()
+        {
+            return Ok(_dashboardService.GetLiveGames());
+        }
+
         [HttpGet("LpHistory")]
         public async Task<IActionResult> GetLpHistory(string queueType = "RANKED_SOLO_5x5", int days = 30)
         {
